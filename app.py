@@ -1007,6 +1007,144 @@ def page_preview(uploaded_file):
 
 
 # ----------------------------------------------------------------------
+# سجل الفواتير المشترك: يمنع استخدام نفس الفاتورة في عهدتين
+# يعتمد على Google Sheet + Apps Script (الإعدادات DUP_URL و DUP_TOKEN في Secrets)
+# ----------------------------------------------------------------------
+def dup_enabled():
+    return bool(_secret("DUP_URL") and _secret("DUP_TOKEN"))
+
+
+def invoice_key(it):
+    """مفتاح الفاتورة: الرقم الضريبي للمورد + رقم الفاتورة. يرجع (المفتاح، هل هو ضعيف)"""
+    tax = re.sub(r"\D", "", str(it.get("tax_no") or ""))
+    inv = re.sub(r"[^0-9A-Za-z]", "", str(it.get("inv_no") or "")).upper().lstrip("0")
+    who = tax or norm(it.get("supplier") or "")
+    if inv:
+        return f"{who}|{inv}", not tax
+    amt = float(it.get("amount") or 0)
+    return f"{who}|{str(it.get('inv_date') or '').strip()}|{amt:.2f}", True
+
+
+def dup_call(payload):
+    """يرسل طلب للسجل ويرجع الرد. عند أي خطأ يرجع {"error": ...}"""
+    import urllib.request
+
+    try:
+        body = dict(payload, token=_secret("DUP_TOKEN"))
+        req = urllib.request.Request(
+            _secret("DUP_URL"), data=json.dumps(body).encode("utf-8"), method="POST",
+            headers={"Content-Type": "text/plain;charset=utf-8"},
+        )
+        with urllib.request.urlopen(req, timeout=40) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except Exception as e:
+        return {"error": str(e)}
+
+
+def _batch_id():
+    if "batch_id" not in st.session_state:
+        st.session_state["batch_id"] = f"{datetime.now():%Y%m%d%H%M%S}-{os.urandom(3).hex()}"
+    return st.session_state["batch_id"]
+
+
+def check_duplicates(items):
+    """يفحص فواتير الدفعة: (مكرر داخل الدفعة, مسجّل سابقاً عند غيرك, ضعيف, خطأ)"""
+    keys = []
+    for i, it in enumerate(items):
+        k, weak = invoice_key(it)
+        keys.append((i, k, weak))
+    seen, local_dup = {}, {}
+    for i, k, _ in keys:
+        if k in seen:
+            local_dup[i] = seen[k]
+        else:
+            seen[k] = i
+    remote, err = {}, ""
+    uniq = sorted(set(k for i, k, _ in keys if i not in local_dup))
+    if uniq:
+        ck = "dupchk_" + str(zlib.crc32("|".join(uniq).encode("utf-8")))
+        if ck not in st.session_state:
+            st.session_state[ck] = dup_call({"action": "check", "keys": uniq, "batch": _batch_id()})
+        res = st.session_state[ck]
+        if res.get("error"):
+            err = res["error"]
+        else:
+            remote = res.get("found", {})
+    weak_idx = [i for i, k, w in keys if w]
+    return keys, local_dup, remote, weak_idx, err
+
+
+def register_invoices(items, dar):
+    """يحجز الفواتير في السجل. يرجع (الفواتير المتعارضة {مفتاح: بيانات}, خطأ)"""
+    rows = []
+    for it in items:
+        k, weak = invoice_key(it)
+        rows.append({
+            "key": k, "supplier": it.get("supplier", ""), "tax_no": str(it.get("tax_no") or ""),
+            "inv_no": str(it.get("inv_no") or ""), "inv_date": str(it.get("inv_date") or ""),
+            "amount": float(it.get("amount") or 0), "dar": dar, "weak": bool(weak),
+        })
+    res = dup_call({"action": "register", "rows": rows, "batch": _batch_id()})
+    if res.get("error"):
+        return {}, res["error"]
+    return res.get("conflicts", {}), ""
+
+
+def admin_login_ui():
+    """صفحة سجل الفواتير في الشريط الجانبي، لا تظهر إلا للمشرفين (رمز لكل مشرف في Secrets)"""
+    import hmac
+
+    admins = _secret("admins")
+    try:
+        admins = dict(admins) if admins else {}
+    except Exception:
+        admins = {}
+    if not admins or not dup_enabled():
+        return
+    with st.sidebar:
+        with st.expander("📒 سجل الفواتير (للمشرفين)"):
+            if "admin_name" not in st.session_state:
+                pin = st.text_input("رمز المشرف", type="password", key="admin_pin_in")
+                if pin:
+                    for name, real in admins.items():
+                        if hmac.compare_digest(str(pin), str(real)):
+                            st.session_state["admin_name"] = name
+                            st.rerun()
+                    st.error("الرمز غير صحيح.")
+                return
+            st.success(f"مرحباً {st.session_state['admin_name']}")
+            if st.button("🔄 تحديث السجل", key="admin_refresh"):
+                st.session_state.pop("admin_log", None)
+            if "admin_log" not in st.session_state:
+                st.session_state["admin_log"] = dup_call({"action": "list"})
+            res = st.session_state["admin_log"]
+            if res.get("error"):
+                st.error(f"تعذّر قراءة السجل: {res['error']}")
+            else:
+                import pandas as pd
+
+                df = pd.DataFrame(res.get("rows", []), columns=res.get("head"))
+                df = df.drop(columns=[c for c in ("المفتاح", "الدفعة") if c in df.columns])
+                q = st.text_input("بحث (مورد، رقم فاتورة، دار...)", key="admin_q")
+                if q:
+                    mask = df.apply(lambda r: q in " ".join(r.astype(str)), axis=1)
+                    df = df[mask]
+                st.caption(f"{len(df)} فاتورة")
+                st.dataframe(df, hide_index=True)
+                st.download_button(
+                    "📥 تحميل السجل (CSV)",
+                    df.to_csv(index=False).encode("utf-8-sig"),
+                    "سجل_الفواتير.csv",
+                    "text/csv",
+                    key="admin_dl",
+                )
+            if st.button("🚪 خروج", key="admin_out"):
+                st.session_state.pop("admin_name", None)
+                st.session_state.pop("admin_log", None)
+                st.rerun()
+
+
+# ----------------------------------------------------------------------
 # الواجهة
 # ----------------------------------------------------------------------
 dar_list = [
@@ -1083,6 +1221,8 @@ dar_list = [
     "مركز محكم",
     "دار عبدالعزيز القرعاوي",
 ]
+
+admin_login_ui()
 
 st.subheader("اختر الدار")
 dar_name = st.selectbox("اختر اسم الدار المعنية", dar_list)
@@ -1355,8 +1495,55 @@ if uploaded_files:
                     key=f"tpl_{cat}",
                 )
 
+    # ---- فحص الفواتير المكررة (السجل المشترك) ----
+    def _blank_item(it):
+        return not (float(it["amount"] or 0) > 0 or it["supplier"].strip()
+                    or str(it["inv_no"]).strip() or it["inv_date"].strip())
+
+    live_items = [it for it in invoices_data if not _blank_item(it)]
+    blocked_ids = set()
+    if dup_enabled():
+        keys, local_dup, remote, weak_idx, dup_err = check_duplicates(live_items)
+        if dup_err:
+            st.error(f"⚠️ تعذّر الاتصال بسجل الفواتير، ما أقدر أتأكد من التكرار: {dup_err}")
+        for i, first in local_dup.items():
+            st.error(f"🚫 فاتورة {live_items[i]['supplier']} ({live_items[i]['inv_no']}) مكررة داخل نفس الدفعة، "
+                     "لن تُضاف مرتين.")
+            blocked_ids.add(id(live_items[i]))
+        for i, k, _ in keys:
+            if i in local_dup:
+                continue
+            info = remote.get(k)
+            if info:
+                st.error(
+                    f"🚫 فاتورة {live_items[i]['supplier']} ({live_items[i]['inv_no']}) مستخدمة سابقاً "
+                    f"في عهدة «{info.get('dar', '؟')}» بتاريخ {info.get('at', '؟')}، ما تنقبل مرة ثانية."
+                )
+                blocked_ids.add(id(live_items[i]))
+        for i in weak_idx:
+            if i not in local_dup and id(live_items[i]) not in blocked_ids:
+                st.warning(
+                    f"⚠️ فاتورة {live_items[i]['supplier']}: ما فيها رقم فاتورة أو رقم ضريبي واضح، "
+                    "فالتحقق من التكرار ضعيف. أكمل الرقم لو تقدر."
+                )
+    else:
+        st.caption("🔕 فحص الفواتير المكررة غير مفعّل (يحتاج DUP_URL و DUP_TOKEN في Secrets).")
+
     if st.button("🚀 تفريغ العهدة والتجهيز لمنصة فنار"):
         outputs = []
+        export_items = [it for it in invoices_data if id(it) not in blocked_ids]
+        if dup_enabled() and blocked_ids:
+            st.warning(f"تم استبعاد {len(blocked_ids)} فاتورة مكررة من الملف.")
+        if dup_enabled():
+            live_ok = [it for it in export_items if not _blank_item(it)]
+            conflicts, reg_err = register_invoices(live_ok, dar_name)
+            if reg_err:
+                st.error(f"⚠️ تعذّر حجز الفواتير في السجل، ما تم التفريغ لتجنّب التكرار: {reg_err}")
+                export_items = []
+            elif conflicts:
+                for k, info in conflicts.items():
+                    st.error(f"🚫 فاتورة ({k.split('|')[-1]}) انحجزت للتو في عهدة «{info.get('dar', '؟')}»، تم استبعادها.")
+                export_items = [it for it in export_items if invoice_key(it)[0] not in conflicts]
 
         def _is_blank(it):
             return not (float(it["amount"] or 0) > 0 or it["supplier"].strip()
@@ -1365,9 +1552,9 @@ if uploaded_files:
         if merge_all:
             # نرتّب حسب التصنيف عشان صفوف كل تصنيف تجي مع بعض (الترتيب داخل التصنيف يبقى نفسه)
             group = expand_prev_balance(
-                [it for c in cats_used for it in invoices_data
+                [it for c in cats_used for it in export_items
                  if it["category"] == c and not _is_blank(it)])
-            skipped = len(invoices_data) - len(group)
+            skipped = len(export_items) - len(group)
             if skipped:
                 st.info(f"تم تجاهل {skipped} فاتورة فاضية (بدون مبلغ ولا مورد ولا تاريخ).")
             try:
@@ -1389,7 +1576,7 @@ if uploaded_files:
                 st.error(f"حدث خطأ أثناء تجهيز الملف: {e}")
 
         for cat in ([] if merge_all else cats_used):
-            group = [it for it in invoices_data if it["category"] == cat]
+            group = [it for it in export_items if it["category"] == cat]
             blank = [it for it in group if not (
                 float(it["amount"] or 0) > 0 or it["supplier"].strip()
                 or str(it["inv_no"]).strip() or it["inv_date"].strip())]
