@@ -289,7 +289,7 @@ def set_reminder(user_id, enabled):
 # العُهد
 # ----------------------------------------------------------------------
 _SPENT_SQL = (
-    "coalesce(sum(i.amount + case when i.vat_free then 0 else round(i.amount * %s, 2) end + i.prev_balance), 0)"
+    "coalesce(sum(i.amount + case when i.vat_free then 0 else round(i.amount * %s::numeric, 2) end + i.prev_balance), 0)"
 )
 
 
