@@ -5,7 +5,7 @@ import tsh_db as db
 
 KINDS = ["تصفية", "طلب"]
 _MSG = {
-    "bad": "البريد أو كلمة السر غير صحيحة.",
+    "bad": "اسم المستخدم أو كلمة السر غير صحيحة.",
     "pending": "حسابك ينتظر موافقة المشرف. بنتواصل معك لما يتفعّل.",
     "rejected": "تم رفض طلب إنشاء الحساب. تواصل مع المشرف.",
     "disabled": "الحساب موقوف. تواصل مع المشرف.",
@@ -29,7 +29,7 @@ def _login_screen(dar_list):
     t_in, t_up = st.tabs(["🔐 تسجيل الدخول", "📝 إنشاء حساب"])
     with t_in:
         with st.form("tsh_login"):
-            email = st.text_input("البريد الإلكتروني", key="li_email")
+            email = st.text_input("اسم المستخدم", key="li_email")
             pw = st.text_input("كلمة السر", type="password", key="li_pw")
             go = st.form_submit_button("دخول")
         if go:
@@ -44,8 +44,7 @@ def _login_screen(dar_list):
         with st.form("tsh_signup"):
             name = st.text_input("الاسم الكامل *", key="su_name")
             dar = st.selectbox("الدار *", dar_list, key="su_dar")
-            email = st.text_input("البريد الإلكتروني", key="su_email")
-            phone = st.text_input("رقم الجوال (اختياري)", key="su_phone")
+            email = st.text_input("اسم المستخدم (للدخول، بدون مسافات) *", key="su_email")
             pw = st.text_input(f"كلمة السر ({db.MIN_PASSWORD} أحرف على الأقل)", type="password", key="su_pw")
             pw2 = st.text_input("تأكيد كلمة السر", type="password", key="su_pw2")
             go = st.form_submit_button("إرسال طلب إنشاء الحساب")
@@ -53,7 +52,7 @@ def _login_screen(dar_list):
             if pw != pw2:
                 st.error("كلمتا السر غير متطابقتين.")
             else:
-                ok, msg = db.create_user(email, name, phone, pw, dar)
+                ok, msg = db.create_user(email, name, pw, dar)
                 (st.success if ok else st.error)(msg)
 
 
@@ -67,7 +66,7 @@ def _admin_panel(user):
             st.markdown("**طلبات إنشاء حساب بانتظار الموافقة**")
         for u in pend:
             c1, c2, c3 = st.columns([3, 1, 1])
-            c1.write(f"**{u['full_name']}** — {u.get('dar') or '؟'} — {u['email']}" + (f" — {u['phone']}" if u["phone"] else ""))
+            c1.write(f"**{u['full_name']}** — {u.get('dar') or '؟'} — {u['email']}")
             if c2.button("✅ موافقة", key=f"ap_{u['id']}"):
                 db.set_user_status(u["id"], "approved", user["id"])
                 st.rerun()

@@ -170,19 +170,19 @@ def audit(user_id, action, custody_id=None, detail=None):
 # ----------------------------------------------------------------------
 # الحسابات
 # ----------------------------------------------------------------------
-def create_user(email, full_name, phone, password, dar=None):
+def create_user(username, full_name, password, dar=None):
     """ينشئ حساباً بحالة «معلّق». يرجع (True, رسالة) أو (False, سبب)"""
     import psycopg
 
-    email = (email or "").strip()
+    email = (username or "").strip()   # عمود email يخزّن اسم المستخدم
     full_name = (full_name or "").strip()
-    phone = (phone or "").strip()
+    phone = ""
     if not full_name:
         return False, "اكتب الاسم."
     if not (dar or "").strip():
         return False, "اختر الدار."
-    if not EMAIL_RE.match(email):
-        return False, "البريد الإلكتروني غير صحيح."
+    if len(email) < 3 or re.search(r"\s", email):
+        return False, "اسم المستخدم 3 أحرف على الأقل وبدون مسافات."
     if len(password or "") < MIN_PASSWORD:
         return False, f"كلمة السر لازم تكون {MIN_PASSWORD} أحرف أو أكثر."
     try:
@@ -191,14 +191,14 @@ def create_user(email, full_name, phone, password, dar=None):
             (email, full_name, phone or None, hash_password(password), dar.strip()), fetch="one",
         )
     except psycopg.errors.UniqueViolation:
-        return False, "هذا البريد مسجّل من قبل."
+        return False, "اسم المستخدم مأخوذ، اختر غيره."
     audit(row["id"], "signup")
     return True, "تم إرسال طلب إنشاء الحساب. ينتظر موافقة المشرف."
 
 
-def authenticate(email, password):
+def authenticate(username, password):
     """يرجع (المستخدم, الرمز). الرمز: ok | bad | pending | rejected | disabled | locked"""
-    email = (email or "").strip()
+    email = (username or "").strip()
     u = _run("select * from public.tsh_users where lower(email) = lower(%s)", (email,), fetch="one")
     if not u:
         verify_password(password or "", _DUMMY_HASH)  # توقيت متقارب
