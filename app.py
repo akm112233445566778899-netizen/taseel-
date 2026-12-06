@@ -1224,14 +1224,58 @@ dar_list = [
 
 admin_login_ui()
 
-st.subheader("اختر الدار")
-dar_name = st.selectbox("اختر اسم الدار المعنية", dar_list)
+# ---- الحسابات والعُهد (تعمل لما يكون TSH_DB_URL موجود في Secrets) ----
+import tsh_db
+
+tsh_user, tsh_custody = None, None
+if tsh_db.enabled():
+    import tsh_ui
+
+    tsh_user, tsh_custody = tsh_ui.gate(dar_list)
+    # الدار ونوع الطلب يجون من العهدة، ودفعة السجل المشترك = رقم العهدة
+    dar_name = tsh_custody["dar"]
+    st.session_state["batch_id"] = f"custody-{tsh_custody['id']}"
+
+    def _export_saved(rows):
+        items = [dict(r) for r in rows]
+        cats = []
+        for it in items:
+            it["amount"] = float(it.get("amount") or 0)
+            it["prev_balance"] = float(it.get("prev_balance") or 0)
+            if it["category"] not in cats:
+                cats.append(it["category"])
+        group = expand_prev_balance([it for c_ in cats for it in items if it["category"] == c_])
+        tpl = None
+        for f in sorted(x for x in os.listdir(".") if x.lower().endswith(".xlsx") and not x.startswith("~$")):
+            if "طلب" in f and "صرف" in f:
+                tpl = f
+                break
+        if not tpl:
+            st.error("ما لقيت ملف نموذج الإكسل في مجلد التطبيق.")
+            return []
+        wb = openpyxl.load_workbook(tpl)
+        if not fill_workbook(wb, dar_name, group, tsh_custody["kind"]):
+            st.warning("⚠️ تاريخ الفاتورة الأولى غير صالح، تم استخدام تاريخ اليوم في العنوان.")
+        buf = io.BytesIO()
+        wb.save(buf)
+        return [(f"تفريغ_عهدة_{dar_name}_{tsh_custody['name']}_2026.xlsx", buf.getvalue())]
+
+    if st.session_state.get("tsh_flash"):
+        st.success(st.session_state.pop("tsh_flash"))
+    tsh_ui.saved_invoices_section(tsh_user, tsh_custody, CATEGORIES, _export_saved)
+    if tsh_custody["status"] != "open":
+        st.stop()
+    st.divider()
+else:
+    st.subheader("اختر الدار")
+    dar_name = st.selectbox("اختر اسم الدار المعنية", dar_list)
 
 st.subheader("1️⃣ رفع الفواتير")
 uploaded_files = st.file_uploader(
     "التقط صور الفواتير أو اسحب ملفات الـ PDF هنا",
     type=["pdf", "png", "jpg", "jpeg"],
     accept_multiple_files=True,
+    key=f"uploader_{st.session_state.get('up_n', 0)}",
 )
 
 if uploaded_files:
@@ -1471,7 +1515,11 @@ if uploaded_files:
         if DEFAULT_TEMPLATE in xlsx_files:
             default_idx = xlsx_files.index(DEFAULT_TEMPLATE)
 
-    kind = st.radio("نوع الطلب (للنموذج الجديد)", ["تصفية", "طلب"], horizontal=True)
+    if tsh_custody:
+        kind = tsh_custody["kind"]
+        st.caption(f"نوع الطلب: {kind} (من بيانات العهدة)")
+    else:
+        kind = st.radio("نوع الطلب (للنموذج الجديد)", ["تصفية", "طلب"], horizontal=True)
 
     merge_all = st.checkbox(
         "📎 ملف إكسل واحد لكل الفواتير (النموذج الجديد فيه كل التصنيفات أعمدة)",
@@ -1528,6 +1576,29 @@ if uploaded_files:
                 )
     else:
         st.caption("🔕 فحص الفواتير المكررة غير مفعّل (يحتاج DUP_URL و DUP_TOKEN في Secrets).")
+
+    if tsh_custody:
+        if st.button("💾 حفظ هذه الفواتير في العهدة", type="primary", key="save_to_custody"):
+            to_save = [it for it in live_items if id(it) not in blocked_ids]
+            if dup_enabled() and to_save:
+                conflicts, reg_err = register_invoices(to_save, dar_name)
+                if reg_err:
+                    st.error(f"⚠️ تعذّر حجز الفواتير في السجل، ما تم الحفظ: {reg_err}")
+                    to_save = []
+                elif conflicts:
+                    for k, info in conflicts.items():
+                        st.error(f"🚫 فاتورة ({k.split('|')[-1]}) محجوزة في عهدة «{info.get('dar', '؟')}»، تم استبعادها.")
+                    to_save = [it for it in to_save if invoice_key(it)[0] not in conflicts]
+            if blocked_ids:
+                st.warning(f"تم استبعاد {len(blocked_ids)} فاتورة مكررة.")
+            n, msg = tsh_db.add_invoices(tsh_user, tsh_custody["id"], to_save)
+            if n:
+                st.session_state["tsh_flash"] = f"✅ تم حفظ {n} فاتورة في العهدة."
+                st.session_state["up_n"] = st.session_state.get("up_n", 0) + 1  # يفرّغ منطقة الرفع
+                st.session_state.pop("outputs", None)
+                st.rerun()
+            else:
+                st.info(msg)
 
     if st.button("🚀 تفريغ العهدة والتجهيز لمنصة فنار"):
         outputs = []
