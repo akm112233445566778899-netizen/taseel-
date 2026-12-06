@@ -164,6 +164,28 @@ def _custody_header(user, c, dar_list):
                 st.rerun()
 
 
+def _reminder_banner(user):
+    """تنبيه داخل التطبيق: عهدة مفتوحة ما أُضيف لها شيء اليوم (بتوقيت الرياض). بعد 11 مساءً يصير أوضح."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    try:
+        now = datetime.now(ZoneInfo("Asia/Riyadh"))
+        rows = db.reminder_status(user["id"])
+    except Exception:
+        return
+    late = now.hour >= 23 or now.hour < 4
+    for r in rows:
+        last = r["last_invoice"]
+        if last and last.astimezone(ZoneInfo("Asia/Riyadh")).date() == now.date():
+            continue
+        txt = (f"🔔 عهدة «{r['name']}» مفتوحة ولا أُضيف لها شيء اليوم. "
+               "لا تنسى تضيف الفواتير والمبالغ عشان ما تضيع.")
+        if r["n"] == 0:
+            txt = f"🔔 عهدة «{r['name']}» مفتوحة وما فيها فواتير بعد. أضف فواتيرك لا تنساها."
+        (st.error if late else st.warning)(txt)
+
+
 def gate(dar_list):
     """يرجع (المستخدم, العهدة المختارة). إن لم يسجل الدخول أو لم يختر عهدة يوقف الصفحة."""
     user = _current_user()
@@ -180,9 +202,12 @@ def gate(dar_list):
         st.session_state.pop("tsh_uid", None)
         st.session_state.pop("tsh_cid", None)
         st.rerun()
-    rem = st.checkbox("🔔 تذكير يومي 11 مساءً بإضافة الفواتير", value=bool(user["reminder_enabled"]), key="tsh_rem")
+    rem = st.checkbox("🔔 تنبيه التذكير بإضافة الفواتير داخل تسهيل", value=bool(user["reminder_enabled"]), key="tsh_rem")
     if rem != bool(user["reminder_enabled"]):
         db.set_reminder(user["id"], rem)
+
+    if rem:
+        _reminder_banner(user)
 
     if user["role"] == "admin":
         _admin_panel(user)

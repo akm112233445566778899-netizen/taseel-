@@ -465,3 +465,13 @@ def invoice_total(it):
     amt = float(it.get("amount") or 0)
     vat = 0.0 if it.get("vat_free") else round(amt * VAT_RATE, 2)
     return round(amt + vat + float(it.get("prev_balance") or 0), 2)
+
+
+def reminder_status(owner_id):
+    """العهد المفتوحة للمستخدم مع آخر وقت أضاف فيه فاتورة (للتنبيه داخل التطبيق)"""
+    return _run(
+        "select c.id, c.name, max(i.created_at) as last_invoice, count(i.id) as n "
+        "from public.tsh_custodies c left join public.tsh_invoices i on i.custody_id = c.id "
+        "where c.owner_id = %s and c.status = 'open' group by c.id, c.name order by c.created_at",
+        (owner_id,),
+    )
