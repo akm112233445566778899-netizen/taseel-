@@ -25,7 +25,7 @@ def _current_user():
     return u
 
 
-def _login_screen():
+def _login_screen(dar_list):
     t_in, t_up = st.tabs(["🔐 تسجيل الدخول", "📝 إنشاء حساب"])
     with t_in:
         with st.form("tsh_login"):
@@ -42,7 +42,8 @@ def _login_screen():
     with t_up:
         st.caption("أي شخص يقدر يطلب حساب، والحساب ما يشتغل إلا بعد موافقة مشرف تسهيل.")
         with st.form("tsh_signup"):
-            name = st.text_input("الاسم الكامل", key="su_name")
+            name = st.text_input("الاسم الكامل *", key="su_name")
+            dar = st.selectbox("الدار *", dar_list, key="su_dar")
             email = st.text_input("البريد الإلكتروني", key="su_email")
             phone = st.text_input("رقم الجوال (اختياري)", key="su_phone")
             pw = st.text_input(f"كلمة السر ({db.MIN_PASSWORD} أحرف على الأقل)", type="password", key="su_pw")
@@ -52,7 +53,7 @@ def _login_screen():
             if pw != pw2:
                 st.error("كلمتا السر غير متطابقتين.")
             else:
-                ok, msg = db.create_user(email, name, phone, pw)
+                ok, msg = db.create_user(email, name, phone, pw, dar)
                 (st.success if ok else st.error)(msg)
 
 
@@ -66,7 +67,7 @@ def _admin_panel(user):
             st.markdown("**طلبات إنشاء حساب بانتظار الموافقة**")
         for u in pend:
             c1, c2, c3 = st.columns([3, 1, 1])
-            c1.write(f"**{u['full_name']}** — {u['email']}" + (f" — {u['phone']}" if u["phone"] else ""))
+            c1.write(f"**{u['full_name']}** — {u.get('dar') or '؟'} — {u['email']}" + (f" — {u['phone']}" if u["phone"] else ""))
             if c2.button("✅ موافقة", key=f"ap_{u['id']}"):
                 db.set_user_status(u["id"], "approved", user["id"])
                 st.rerun()
@@ -105,11 +106,12 @@ def _money(x):
     return f"{float(x or 0):,.2f}"
 
 
-def _new_custody_form(user, dar_list):
-    with st.expander("➕ عهدة جديدة", expanded=False):
+def _new_custody_form(user, dar_list, expanded=False):
+    with st.expander("➕ عهدة جديدة", expanded=expanded):
         with st.form("tsh_new_custody", clear_on_submit=True):
             name = st.text_input("اسم العهدة *")
-            dar = st.selectbox("الدار *", dar_list)
+            di = dar_list.index(user["dar"]) if user.get("dar") in dar_list else 0
+            dar = st.selectbox("الدار *", dar_list, index=di)
             kind = st.radio("نوع الطلب", KINDS, horizontal=True)
             amount = st.number_input("مبلغ العهدة المستلم من الجمعية *", min_value=0.0, step=100.0, format="%.2f")
             go = st.form_submit_button("إنشاء العهدة")
@@ -167,8 +169,11 @@ def gate(dar_list):
     """يرجع (المستخدم, العهدة المختارة). إن لم يسجل الدخول أو لم يختر عهدة يوقف الصفحة."""
     user = _current_user()
     if not user:
-        _login_screen()
-        st.stop()
+        # الدخول اختياري: الأداة تشتغل للجميع، والحساب فقط لحفظ العهدة
+        with st.expander("🔐 تسجيل الدخول / إنشاء حساب (لحفظ العهدة)"):
+            _login_screen(dar_list)
+        st.caption("تقدر تستخدم الأداة وتحمّل الإكسل بدون حساب. الحساب مطلوب فقط لحفظ العهد.")
+        return None, None
 
     top1, top2 = st.columns([4, 1])
     top1.markdown(f"👤 **{user['full_name']}**" + (" · 🛡️ مشرف" if user["role"] == "admin" else ""))
@@ -188,11 +193,12 @@ def gate(dar_list):
     if user["role"] == "admin":
         show_all = st.checkbox("عرض عُهد كل المستخدمين", value=False, key="tsh_all")
     custodies = db.list_custodies(None if show_all else user["id"])
-    _new_custody_form(user, dar_list)
+    _new_custody_form(user, dar_list, expanded=not custodies)
 
     if not custodies:
-        st.info("ما عندك عهد بعد. أنشئ عهدة جديدة من الأعلى.")
-        st.stop()
+        st.info("ما عندك عهد محفوظة. أنشئ عهدة لتحفظ فواتيرك، أو كمّل بدون حفظ.")
+        st.divider()
+        return user, None
 
     ids = [c["id"] for c in custodies]
     cur = st.session_state.get("tsh_cid")

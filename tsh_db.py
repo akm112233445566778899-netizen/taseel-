@@ -170,7 +170,7 @@ def audit(user_id, action, custody_id=None, detail=None):
 # ----------------------------------------------------------------------
 # الحسابات
 # ----------------------------------------------------------------------
-def create_user(email, full_name, phone, password):
+def create_user(email, full_name, phone, password, dar=None):
     """ينشئ حساباً بحالة «معلّق». يرجع (True, رسالة) أو (False, سبب)"""
     import psycopg
 
@@ -179,14 +179,16 @@ def create_user(email, full_name, phone, password):
     phone = (phone or "").strip()
     if not full_name:
         return False, "اكتب الاسم."
+    if not (dar or "").strip():
+        return False, "اختر الدار."
     if not EMAIL_RE.match(email):
         return False, "البريد الإلكتروني غير صحيح."
     if len(password or "") < MIN_PASSWORD:
         return False, f"كلمة السر لازم تكون {MIN_PASSWORD} أحرف أو أكثر."
     try:
         row = _run(
-            "insert into public.tsh_users (email, full_name, phone, pw_hash) values (%s,%s,%s,%s) returning id",
-            (email, full_name, phone or None, hash_password(password)), fetch="one",
+            "insert into public.tsh_users (email, full_name, phone, pw_hash, dar) values (%s,%s,%s,%s,%s) returning id",
+            (email, full_name, phone or None, hash_password(password), dar.strip()), fetch="one",
         )
     except psycopg.errors.UniqueViolation:
         return False, "هذا البريد مسجّل من قبل."
@@ -223,14 +225,14 @@ def authenticate(email, password):
 
 
 def get_user(user_id):
-    u = _run("select id, email, full_name, phone, role, status, reminder_enabled from public.tsh_users where id = %s",
+    u = _run("select id, email, full_name, phone, dar, role, status, reminder_enabled from public.tsh_users where id = %s",
              (user_id,), fetch="one")
     return u
 
 
 def list_users():
     return _run(
-        "select id, email, full_name, phone, role, status, created_at, last_login, reminder_enabled "
+        "select id, email, full_name, phone, dar, role, status, created_at, last_login, reminder_enabled "
         "from public.tsh_users order by created_at desc"
     )
 

@@ -1232,6 +1232,8 @@ if tsh_db.enabled():
     import tsh_ui
 
     tsh_user, tsh_custody = tsh_ui.gate(dar_list)
+
+if tsh_custody:
     # الدار ونوع الطلب يجون من العهدة، ودفعة السجل المشترك = رقم العهدة
     dar_name = tsh_custody["dar"]
     st.session_state["batch_id"] = f"custody-{tsh_custody['id']}"
@@ -1267,8 +1269,11 @@ if tsh_db.enabled():
         st.stop()
     st.divider()
 else:
+    if str(st.session_state.get("batch_id", "")).startswith("custody-"):
+        st.session_state.pop("batch_id")
     st.subheader("اختر الدار")
-    dar_name = st.selectbox("اختر اسم الدار المعنية", dar_list)
+    _di = dar_list.index(tsh_user["dar"]) if tsh_user and tsh_user.get("dar") in dar_list else 0
+    dar_name = st.selectbox("اختر اسم الدار المعنية", dar_list, index=_di)
 
 st.subheader("1️⃣ رفع الفواتير")
 uploaded_files = st.file_uploader(
