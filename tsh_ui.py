@@ -33,7 +33,11 @@ def _login_screen(dar_list):
             pw = st.text_input("كلمة السر", type="password", key="li_pw")
             go = st.form_submit_button("دخول")
         if go:
-            user, code = db.authenticate(email, pw)
+            try:
+                user, code = db.authenticate(email, pw)
+            except Exception as e:
+                st.error(f"تعذّر الاتصال بقاعدة البيانات: {str(e).strip()[:300]}")
+                return
             if code == "ok":
                 st.session_state["tsh_uid"] = user["id"]
                 st.rerun()
@@ -52,7 +56,10 @@ def _login_screen(dar_list):
             if pw != pw2:
                 st.error("كلمتا السر غير متطابقتين.")
             else:
-                ok, msg = db.create_user(email, name, pw, dar)
+                try:
+                    ok, msg = db.create_user(email, name, pw, dar)
+                except Exception as e:
+                    ok, msg = False, f"تعذّر الاتصال بقاعدة البيانات: {str(e).strip()[:300]}"
                 (st.success if ok else st.error)(msg)
 
 

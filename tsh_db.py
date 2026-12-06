@@ -37,15 +37,37 @@ def enabled():
     return bool(_dsn())
 
 
+def _dsn_candidates():
+    """الرابط من Secrets، ثم نفس الرابط بعنوان pooler البديل (aws-0 <-> aws-1)"""
+    dsn = _dsn()
+    out = [dsn]
+    for a, b in (("aws-0-", "aws-1-"), ("aws-1-", "aws-0-")):
+        if a in dsn:
+            out.append(dsn.replace(a, b, 1))
+            break
+    if _state.get("dsn") in out:
+        out.remove(_state["dsn"])
+        out.insert(0, _state["dsn"])
+    return out
+
+
 def _connect():
     import psycopg
     from psycopg.rows import dict_row
 
-    # prepare_threshold=None: ضروري مع الـ pooler (وضع transaction)
-    return psycopg.connect(
-        _dsn(), autocommit=True, row_factory=dict_row,
-        prepare_threshold=None, connect_timeout=15,
-    )
+    last = None
+    for dsn in _dsn_candidates():
+        try:
+            # prepare_threshold=None: ضروري مع الـ pooler (وضع transaction)
+            conn = psycopg.connect(
+                dsn, autocommit=True, row_factory=dict_row,
+                prepare_threshold=None, connect_timeout=15,
+            )
+            _state["dsn"] = dsn
+            return conn
+        except psycopg.OperationalError as e:
+            last = e
+    raise last
 
 
 def _clean_value(v):
