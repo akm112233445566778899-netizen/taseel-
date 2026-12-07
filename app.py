@@ -1097,6 +1097,11 @@ def admin_login_ui():
     except Exception:
         admins = {}
     if not admins or not dup_enabled():
+        missing = [n for n, ok in (("DUP_URL", bool(_secret("DUP_URL"))), ("DUP_TOKEN", bool(_secret("DUP_TOKEN"))),
+                                   ("[admins]", bool(admins))) if not ok]
+        with st.sidebar:
+            st.caption("📒 سجل الفواتير غير مفعّل. الناقص في Secrets: " + "، ".join(missing)
+                       + " (تأكد إنها فوق [admins] وأن الحفظ والـ Reboot تمّوا)")
         return
     with st.sidebar:
         with st.expander("📒 سجل الفواتير (للمشرفين)"):
