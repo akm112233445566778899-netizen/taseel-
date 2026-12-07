@@ -1400,9 +1400,23 @@ if uploaded_files:
                 "raw_text": json.dumps(ai, ensure_ascii=False, indent=2),
                 "error": "",
             }
-            if (not ext_data["vat_free"] and amt and tot
-                    and abs(round(amt * (1 + VAT_RATE) + prev_bal, 2) - tot) > 0.05):
-                st.warning("⚠️ المبلغ + الضريبة 15% لا يطابق الإجمالي في الفاتورة، راجع المبلغ.")
+            # مطابقة تلقائية مع الإجمالي المقروء: الملف يحسب الضريبة، فنحط الصافي بدون ضريبة
+            if tot and tot > prev_bal:
+                due = round(tot - prev_bal, 2)  # مبلغ الشهر الحالي شامل ضريبته إن وُجدت
+                if ext_data["vat_free"]:
+                    if not amt or abs(amt - due) > 0.05:
+                        ext_data["amount"] = due
+                        st.info(f"ℹ️ فاتورة بدون ضريبة: المبلغ = الإجمالي {due:,.2f}.")
+                else:
+                    net = round(due / (1 + VAT_RATE), 2)
+                    if abs(round(amt * (1 + VAT_RATE), 2) - due) <= 0.05 and amt:
+                        pass  # المبلغ المقروء صافي ويطابق الإجمالي
+                    elif not amt or abs(amt - due) <= 0.05 or abs(amt - tot) <= 0.05:
+                        ext_data["amount"] = net
+                        st.info(f"ℹ️ المبلغ في الفاتورة شامل الضريبة ({due:,.2f})، خصمنا الضريبة تلقائياً "
+                                f"والصافي {net:,.2f} (الملف يحسب الضريبة).")
+                    else:
+                        st.warning("⚠️ المبلغ + الضريبة 15% لا يطابق الإجمالي في الفاتورة، راجع المبلغ.")
         else:
             if ai and ai.get("error") not in (None, "no_key"):
                 st.warning(f"⚠️ {ai['error']} (تم استخدام الاستخراج العادي)")
@@ -1493,17 +1507,6 @@ if uploaded_files:
                 value=bool(ext_data.get("vat_free", False)),
                 key=f"vf_{fk}_{inv_type}",
             )
-            incl_vat = False
-            if not vat_free:
-                incl_vat = st.checkbox(
-                    f"المبلغ المكتوب أعلاه شامل الضريبة (يُخصم منه 15% والملف يحسبها) #{idx+1}",
-                    value=False,
-                    key=f"incl_{fk}_{inv_type}",
-                    help="فعّلها لو المبلغ اللي كتبته هو الإجمالي بعد الضريبة؛ التطبيق يطلع الصافي ويحطه في الملف، والضريبة تنحسب بالمعادلة.",
-                )
-            if incl_vat:
-                amount = round(amount / (1 + VAT_RATE), 2)
-                st.caption(f"المبلغ بدون ضريبة بعد الخصم: {amount:,.2f}")
             vat_part = 0.0 if vat_free else round(amount * VAT_RATE, 2)
             # الرصيد السابق يُجمع مع مبلغ الشهر في صف واحد (الضريبة على مبلغ الشهر فقط)
             estimated_total = round(amount + vat_part + prev_balance, 2)
