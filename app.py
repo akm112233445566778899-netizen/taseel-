@@ -840,6 +840,7 @@ def expand_prev_balance(items):
             extra["amount"] = prev
             extra["prev_balance"] = 0
             extra["vat_free"] = True
+            extra["written_amount"] = tafqeet_arabic(prev)
             out.append(extra)
     return out
 
@@ -1468,9 +1469,15 @@ if uploaded_files:
                 key=f"vf_{fk}_{inv_type}",
             )
             vat_part = 0.0 if vat_free else round(amount * VAT_RATE, 2)
-            estimated_total = round(amount + vat_part + prev_balance, 2)
+            # الرصيد السابق صف مستقل: ما ينجمع مع مبلغ هذا الشهر لا في التفقيط ولا في حد 1500
+            estimated_total = round(amount + vat_part, 2)
             if estimated_total > 1500:
                 st.warning("⚠️ الفاتورة تزيد عن 1500 ريال، لازم ترفق عروض أسعار.")
+            if prev_balance > 0:
+                st.info(f"↩️ الرصيد السابق ({prev_balance:,.2f}) يُسجَّل في صف مستقل بدون ضريبة، "
+                        f"وتفقيطه: {tafqeet_arabic(prev_balance)}")
+                if prev_balance > 1500:
+                    st.warning("⚠️ الرصيد السابق يزيد عن 1500 ريال، لازم ترفق عروض أسعار.")
             written_amount = tafqeet_arabic(estimated_total)
             written_text = st.text_input(
                 f"المبلغ كتابةً (تفقيط) #{idx+1}",
