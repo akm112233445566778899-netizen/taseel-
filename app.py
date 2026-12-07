@@ -36,6 +36,8 @@ else:
         "الجمعية الخيرية لتحفيظ القرآن ببريدة - نموذج الإدارة العامة 2026"
     )
 
+st.caption("🔎 جديد: فحص جودة الفاتورة وتحسينها تلقائياً قبل القراءة (الميلان، الظلال، الخط الباهت، التشويش)")
+
 st.divider()
 
 VAT_RATE = 0.15
@@ -1042,7 +1044,13 @@ def split_pdf(uploaded_file):
 def show_quality(file, fk):
     """سطر جودة الفاتورة تحت صورتها، مع خيار عرض النسخة المحسّنة"""
     q = quality_page(file)
-    if not q or "before" not in q:
+    if q is None:
+        name = file.name.lower()
+        if name.endswith(".pdf"):
+            st.caption("✅ ملف PDF رقمي: النص واضح ومقروء مباشرة، لا يحتاج تحسين.")
+        return
+    if "before" not in q:
+        st.caption("⚠️ تعذر فحص جودة هذه الفاتورة، قُرئت كما هي.")
         return
     if q.get("steps"):
         st.caption(
