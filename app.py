@@ -920,7 +920,11 @@ def fill_workbook(wb, dar_name, group, kind="تصفية"):
             if item.get("vat_free"):
                 ws[f"{lay['tax_col']}{row}"] = 0
             elif prev > 0:
-                ws[f"{lay['tax_col']}{row}"] = round(month_amt * VAT_RATE, 2)
+                # معادلة حيّة (مو رقم ثابت): الضريبة = (المبلغ في عمود البند - الرصيد السابق) × نسبة الضريبة
+                tcell = ws[f"{lay['tax_col']}{row}"]
+                m = re.search(r"\$[A-Z]+\$\d+", str(tcell.value or ""))
+                rate = m.group(0) if m else str(VAT_RATE)
+                tcell.value = f"=({cat_col}{row}-{round(prev, 2)})*{rate}"
 
         row += 1
     return date_ok
@@ -1280,6 +1284,7 @@ if tsh_custody:
         if not fill_workbook(wb, dar_name, group, tsh_custody["kind"]):
             st.warning("⚠️ تاريخ الفاتورة الأولى غير صالح، تم استخدام تاريخ اليوم في العنوان.")
         buf = io.BytesIO()
+        wb.calculation.fullCalcOnLoad = True
         wb.save(buf)
         return [(f"تفريغ_عهدة_{dar_name}_{tsh_custody['name']}_2026.xlsx", buf.getvalue())]
 
@@ -1671,6 +1676,7 @@ if uploaded_files:
                             " تم استخدام تاريخ اليوم في العنوان."
                         )
                     buf = io.BytesIO()
+                    wb.calculation.fullCalcOnLoad = True
                     wb.save(buf)
                     outputs.append((f"تفريغ_عهدة_{dar_name}_2026.xlsx", buf.getvalue()))
             except Exception as e:
@@ -1701,6 +1707,7 @@ if uploaded_files:
                     )
 
                 buf = io.BytesIO()
+                wb.calculation.fullCalcOnLoad = True
                 wb.save(buf)
                 suffix = f"_{cat}" if len(cats_used) > 1 else ""
                 outputs.append(
