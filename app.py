@@ -632,7 +632,7 @@ def _ai_prompt():
     types_list = " | ".join(INVOICE_TYPES.keys())
     return f"""اقرأ هذه الفاتورة (سعودية غالباً، قد تكون صورة جوال لإيصال أو فاتورة ضريبية مبسطة) وأرجع JSON فقط بدون أي شرح أو علامات ```.
 المفاتيح:
-- "supplier": اسم المورد/المحل البائع (مو اسم الجمعية العميلة)
+- "supplier": اسم المورد/المحل البائع (مو اسم الجمعية العميلة) منسوخاً حرفياً كما هو مطبوع في الفاتورة بدون اختصار أو تصحيح أو ترجمة أو إعادة صياغة، وإذا مكتوب بالعربي والإنجليزي خذ العربي كاملاً
 - "inv_no": رقم الفاتورة نفسها، وليس الرقم الضريبي ولا السجل التجاري ولا رقم الجوال ولا الباركود
 - "account_no": رقم الحساب أو العقد أو الاشتراك إن وُجد، وإلا ""
 - "inv_date": تاريخ الفاتورة الميلادي بصيغة YYYY-MM-DD (تجاهل الهجري وتواريخ الاستحقاق وفترة الاستهلاك). التواريخ المكتوبة يوم/شهر/سنة
@@ -642,6 +642,9 @@ def _ai_prompt():
 - "previous_balance": الرصيد أو الفاتورة السابقة غير المسددة المرحّلة وتُضاف للمبلغ المستحق (مثل فواتير الاتصالات)، رقم فقط، وإلا 0. لا تحسب عليه ضريبة جديدة. في فواتير الكهرباء والمياه والاتصالات ابحث عن: الرصيد السابق، المبلغ المتبقي، المتأخرات، الفاتورة السابقة
 - "total": المبلغ المستحق الكلي الذي يُدفع فعلاً (يشمل الرصيد السابق إن وُجد) (رقم فقط)
 - "type": نوع الفاتورة، اختر واحداً بالضبط من: {types_list}
+- "confidence": "high" إذا كل الحقول واضحة ومقروءة بيقين، أو "low" إذا الصورة باهتة/مائلة/مقصوصة أو خمّنت أي حقل
+- "doubtful_fields": قائمة بأسماء الحقول (من المفاتيح أعلاه) اللي غير متأكد منها أو غير واضحة، أو []
+اقرأ الأرقام خانة خانة ببطء (مبالغ، تواريخ، أرقام فواتير، أرقام ضريبية) ولا تكمل رقماً ناقصاً من عندك. قبل الرد تحقق: المبلغ × 1.15 + الرصيد السابق = الإجمالي (إلا للفاتورة بدون ضريبة)، وإذا ما تطابق أعد قراءة الأرقام.
 حوّل الأرقام العربية (٠١٢٣) إلى إنجليزية. إذا لم تجد قيمة اتركها "" أو 0، ولا تخمّن."""
 
 
@@ -731,12 +734,12 @@ def _shrink_for_ai(raw, name):
 
         if name.endswith(".pdf"):
             with pdfplumber.open(io.BytesIO(raw)) as pdf:
-                img = pdf.pages[0].to_image(resolution=130).original.convert("RGB")
+                img = pdf.pages[0].to_image(resolution=170).original.convert("RGB")
         else:
             img = Image.open(io.BytesIO(raw)).convert("RGB")
-        img.thumbnail((1600, 1600))
+        img.thumbnail((1800, 1800))
         buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=85)
+        img.save(buf, format="JPEG", quality=90)
         return buf.getvalue(), "page.jpg"
     except Exception:
         return raw, name
@@ -1397,6 +1400,8 @@ if uploaded_files:
                 "amount": amt,
                 "prev_balance": prev_bal,
                 "vat_free": bool(ai.get("vat_free")),
+                "confidence": str(ai.get("confidence") or "").lower(),
+                "doubtful": ai.get("doubtful_fields") if isinstance(ai.get("doubtful_fields"), list) else [],
                 "raw_text": json.dumps(ai, ensure_ascii=False, indent=2),
                 "error": "",
             }
@@ -1438,6 +1443,18 @@ if uploaded_files:
                 st.warning("⚠️ لم يتم العثور على تاريخ الفاتورة، أدخله يدوياً.")
             if not ext_data["amount"]:
                 st.warning("⚠️ لم يتم العثور على المبلغ، أدخله يدوياً.")
+            if ext_data.get("confidence") == "low" or ext_data.get("doubtful"):
+                _names = {"supplier": "المورد", "inv_no": "رقم الفاتورة", "account_no": "رقم الحساب",
+                          "inv_date": "التاريخ", "tax_no": "الرقم الضريبي", "amount": "المبلغ",
+                          "previous_balance": "الرصيد السابق", "total": "الإجمالي", "vat_free": "الضريبة"}
+                _d = "، ".join(_names.get(str(x), str(x)) for x in ext_data.get("doubtful") or [])
+                st.warning("⚠️ القراءة غير مؤكدة" + (f" في: {_d}" if _d else "")
+                           + ". قارن مع صورة الفاتورة قبل الحفظ.")
+            _tx = re.sub(r"\D", "", str(ext_data.get("tax_no") or ""))
+            if not ext_data.get("vat_free") and _tx and not (len(_tx) == 15 and _tx.startswith("3")):
+                st.warning("⚠️ الرقم الضريبي المقروء ما يبدو صحيحاً (لازم 15 رقم يبدأ بـ 3).")
+            if not ext_data.get("vat_free") and not str(ext_data.get("inv_no") or "").strip():
+                st.warning("⚠️ ما انقرأ رقم الفاتورة، والتحقق من التكرار بيكون ضعيف.")
 
         with st.expander(f"عرض النص المستخرج للفاتورة #{idx + 1} (للفحص)"):
             st.text(ext_data.get("raw_text", ""))
