@@ -829,20 +829,8 @@ def _data_end_row(ws, lay):
 
 
 def expand_prev_balance(items):
-    """الرصيد السابق يُضاف كصف مستقل بدون ضريبة بعد صف الفاتورة الحالية"""
-    out = []
-    for it in items:
-        out.append(it)
-        prev = float(it.get("prev_balance") or 0)
-        if prev > 0:
-            extra = dict(it)
-            extra["statement"] = f"سداد رصيد سابق {it['supplier'].strip()}".strip()
-            extra["amount"] = prev
-            extra["prev_balance"] = 0
-            extra["vat_free"] = True
-            extra["written_amount"] = tafqeet_arabic(prev)
-            out.append(extra)
-    return out
+    """الرصيد السابق يُجمع مع مبلغ الشهر في نفس الصف (الضريبة على مبلغ الشهر فقط، تُحسب في fill_workbook)"""
+    return list(items)
 
 
 def fill_workbook(wb, dar_name, group, kind="تصفية"):
@@ -892,6 +880,8 @@ def fill_workbook(wb, dar_name, group, kind="تصفية"):
                 ws[f"{col}{row}"] = value
             return col
 
+        if float(item.get("prev_balance") or 0) > 0:
+            statement = f"{statement} (شامل رصيد سابق {float(item['prev_balance']):g})"
         put("statement", statement)
         put("account_no", item["account_no"])
 
@@ -920,11 +910,17 @@ def fill_workbook(wb, dar_name, group, kind="تصفية"):
         cat_col = cats.get(item["category"]) or cats.get("أخرى")
         if not cat_col:
             raise ValueError(f"ما لقيت عمود لبند «{item['category']}» في الملف.")
-        ws[f"{cat_col}{row}"] = float(item["amount"])
+        month_amt = float(item["amount"])
+        prev = float(item.get("prev_balance") or 0)
+        ws[f"{cat_col}{row}"] = round(month_amt + prev, 2)
 
-        # عمود الضريبة في النموذج معادلة (15% دائماً)، فللفاتورة بدون ضريبة نصفّره
-        if item.get("vat_free") and lay.get("tax_col"):
-            ws[f"{lay['tax_col']}{row}"] = 0
+        # عمود الضريبة في النموذج معادلة (15% من مجموع الصف)، فلو الفاتورة بدون ضريبة
+        # أو فيها رصيد سابق (لا ضريبة عليه) نكتب الضريبة صراحةً على مبلغ الشهر فقط
+        if lay.get("tax_col"):
+            if item.get("vat_free"):
+                ws[f"{lay['tax_col']}{row}"] = 0
+            elif prev > 0:
+                ws[f"{lay['tax_col']}{row}"] = round(month_amt * VAT_RATE, 2)
 
         row += 1
     return date_ok
@@ -1469,15 +1465,13 @@ if uploaded_files:
                 key=f"vf_{fk}_{inv_type}",
             )
             vat_part = 0.0 if vat_free else round(amount * VAT_RATE, 2)
-            # الرصيد السابق صف مستقل: ما ينجمع مع مبلغ هذا الشهر لا في التفقيط ولا في حد 1500
-            estimated_total = round(amount + vat_part, 2)
+            # الرصيد السابق يُجمع مع مبلغ الشهر في صف واحد (الضريبة على مبلغ الشهر فقط)
+            estimated_total = round(amount + vat_part + prev_balance, 2)
             if estimated_total > 1500:
                 st.warning("⚠️ الفاتورة تزيد عن 1500 ريال، لازم ترفق عروض أسعار.")
             if prev_balance > 0:
-                st.info(f"↩️ الرصيد السابق ({prev_balance:,.2f}) يُسجَّل في صف مستقل بدون ضريبة، "
-                        f"وتفقيطه: {tafqeet_arabic(prev_balance)}")
-                if prev_balance > 1500:
-                    st.warning("⚠️ الرصيد السابق يزيد عن 1500 ريال، لازم ترفق عروض أسعار.")
+                st.info(f"↩️ الإجمالي {estimated_total:,.2f} = مبلغ الشهر {amount:,.2f} + ضريبته {vat_part:,.2f} "
+                        f"+ رصيد سابق {prev_balance:,.2f} (بدون ضريبة) في صف واحد.")
             written_amount = tafqeet_arabic(estimated_total)
             written_text = st.text_input(
                 f"المبلغ كتابةً (تفقيط) #{idx+1}",
