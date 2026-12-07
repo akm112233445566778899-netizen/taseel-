@@ -1493,6 +1493,17 @@ if uploaded_files:
                 value=bool(ext_data.get("vat_free", False)),
                 key=f"vf_{fk}_{inv_type}",
             )
+            incl_vat = False
+            if not vat_free:
+                incl_vat = st.checkbox(
+                    f"المبلغ المكتوب أعلاه شامل الضريبة (يُخصم منه 15% والملف يحسبها) #{idx+1}",
+                    value=False,
+                    key=f"incl_{fk}_{inv_type}",
+                    help="فعّلها لو المبلغ اللي كتبته هو الإجمالي بعد الضريبة؛ التطبيق يطلع الصافي ويحطه في الملف، والضريبة تنحسب بالمعادلة.",
+                )
+            if incl_vat:
+                amount = round(amount / (1 + VAT_RATE), 2)
+                st.caption(f"المبلغ بدون ضريبة بعد الخصم: {amount:,.2f}")
             vat_part = 0.0 if vat_free else round(amount * VAT_RATE, 2)
             # الرصيد السابق يُجمع مع مبلغ الشهر في صف واحد (الضريبة على مبلغ الشهر فقط)
             estimated_total = round(amount + vat_part + prev_balance, 2)
