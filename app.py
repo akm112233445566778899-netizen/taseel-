@@ -1126,13 +1126,32 @@ def admin_login_ui():
                 import pandas as pd
 
                 df = pd.DataFrame(res.get("rows", []), columns=res.get("head"))
-                df = df.drop(columns=[c for c in ("المفتاح", "الدفعة") if c in df.columns])
+                keys_all = df["المفتاح"].tolist() if "المفتاح" in df.columns else []
+                df = df.drop(columns=[c for c in ("الدفعة",) if c in df.columns])
                 q = st.text_input("بحث (مورد، رقم فاتورة، دار...)", key="admin_q")
                 if q:
                     mask = df.apply(lambda r: q in " ".join(r.astype(str)), axis=1)
                     df = df[mask]
                 st.caption(f"{len(df)} فاتورة")
-                st.dataframe(df, hide_index=True)
+                st.dataframe(df.drop(columns=["المفتاح"], errors="ignore"), hide_index=True)
+                with st.expander("🗑️ حذف فواتير من السجل"):
+                    st.caption("الحذف يرجّع الفاتورة متاحة للاستخدام من جديد. تنحفظ نسخة منها في ورقة «المحذوف».")
+                    labels = {}
+                    for _, r in df.iterrows():
+                        lab = (f"{r.get('المورد', '')} — {r.get('رقم الفاتورة', '')} — "
+                               f"{r.get('الدار', '')} — {r.get('المبلغ', '')}")
+                        labels[lab + f" ‏#{len(labels) + 1}"] = r.get("المفتاح", "")
+                    pick = st.multiselect("اختر الفواتير", list(labels), key="admin_del_pick")
+                    sure = st.checkbox("أؤكد حذف الفواتير المختارة من السجل", key="admin_del_sure")
+                    if st.button("🗑️ حذف", disabled=not (pick and sure), key="admin_del_go"):
+                        r2 = dup_call({"action": "delete", "keys": [labels[x] for x in pick],
+                                       "by": st.session_state["admin_name"]})
+                        if r2.get("error"):
+                            st.error(f"تعذّر الحذف: {r2['error']} (تأكد إنك حدّثت كود Apps Script ونشرت نسخة جديدة)")
+                        else:
+                            st.success(f"تم حذف {r2.get('deleted', 0)} فاتورة من السجل.")
+                            st.session_state.pop("admin_log", None)
+                            st.rerun()
                 st.download_button(
                     "📥 تحميل السجل (CSV)",
                     df.to_csv(index=False).encode("utf-8-sig"),
