@@ -10,6 +10,8 @@ import openpyxl
 import pdfplumber
 import streamlit as st
 
+import tsh_quality  # فحص جودة الفاتورة وتحسينها قبل القراءة
+
 st.set_page_config(
     page_title="نظام تسهيل - تفريغ العهود 2026",
     page_icon="⚡",
@@ -251,6 +253,37 @@ def extract_net_amount(full_text):
 BUYER_TAX = "310834779300003"
 
 
+def _page_image(uploaded_file, page=0):
+    """أول صفحة (أو صفحة محددة) كصورة PIL بدقة 300، مع تصحيح اتجاه صور الجوال"""
+    from PIL import Image, ImageOps
+
+    uploaded_file.seek(0)
+    if uploaded_file.name.lower().endswith(".pdf"):
+        with pdfplumber.open(uploaded_file) as pdf:
+            return pdf.pages[page].to_image(resolution=300).original
+    return ImageOps.exif_transpose(Image.open(uploaded_file))
+
+
+def quality_page(uploaded_file):
+    """يفحص جودة الصفحة الأولى ويحسّنها إذا احتاجت (للصور والـ PDF الممسوح فقط).
+    يرجع dict فيه الصورة المحسّنة (img) ودرجة الجودة قبل/بعد والخطوات، أو None للـ PDF النصي"""
+    ck = f"qual_{uploaded_file.name}_{getattr(uploaded_file, 'size', 0)}"
+    if ck not in st.session_state:
+        res = None
+        try:
+            name = uploaded_file.name.lower()
+            scanned = name.endswith((".png", ".jpg", ".jpeg")) or (
+                name.endswith(".pdf") and not pdf_info(uploaded_file)[1]
+            )
+            if scanned:
+                img, info = tsh_quality.improve(_page_image(uploaded_file))
+                res = dict(info, img=img)
+        except Exception:
+            res = None
+        st.session_state[ck] = res
+    return st.session_state[ck]
+
+
 def ocr_text(uploaded_file):
     """يحوّل الصفحة لصورة ويقرأها بـ Tesseract. يرجع "" إذا الأداة غير متوفرة"""
     ck = f"ocrT_{uploaded_file.name}_{getattr(uploaded_file, 'size', 0)}"
@@ -273,6 +306,14 @@ def _ocr_text(uploaded_file):
                     images.append(page.to_image(resolution=300).original.convert("L"))
         else:
             images.append(Image.open(uploaded_file).convert("L"))
+
+        # تحسين الجودة قبل القراءة (الصفحة الأولى محفوظة مسبقاً، والباقي يُحسّن هنا)
+        q = quality_page(uploaded_file)
+        for i in range(len(images)):
+            if i == 0 and q and q.get("img") is not None:
+                images[0] = q["img"]
+            else:
+                images[i] = tsh_quality.improve(images[i])[0]
 
         out = ""
         for img in images:
@@ -310,6 +351,9 @@ def _ocr_header(uploaded_file):
                 img = pdf.pages[0].to_image(resolution=300).original.convert("L")
         else:
             img = Image.open(uploaded_file).convert("L")
+        q = quality_page(uploaded_file)
+        if q and q.get("img") is not None:
+            img = q["img"]
         w, h = img.size
         out = ""
         for a, b in ((0.15, 0.24), (0.17, 0.21)):
@@ -754,7 +798,16 @@ def ai_extract(uploaded_file):
         uploaded_file.seek(0)
         raw = uploaded_file.read()
         name = uploaded_file.name.lower()
-        raw, name = _shrink_for_ai(raw, name)
+        q = quality_page(uploaded_file)
+        if q and q.get("steps") and q.get("img") is not None:
+            # الفاتورة كانت رديئة: نرسل النسخة المحسّنة (مستقيمة وبدون ظلال)
+            img = q["img"].copy()
+            img.thumbnail((1800, 1800))
+            buf = io.BytesIO()
+            img.convert("RGB").save(buf, format="JPEG", quality=90)
+            raw, name = buf.getvalue(), "page.jpg"
+        else:
+            raw, name = _shrink_for_ai(raw, name)
         if gem_key:
             return _gemini_extract(raw, name, gem_key)
         return _claude_extract(raw, name, claude_key)
@@ -984,6 +1037,26 @@ def split_pdf(uploaded_file):
             units = []
         st.session_state[key] = units
     return st.session_state[key]
+
+
+def show_quality(file, fk):
+    """سطر جودة الفاتورة تحت صورتها، مع خيار عرض النسخة المحسّنة"""
+    q = quality_page(file)
+    if not q or "before" not in q:
+        return
+    if q.get("steps"):
+        st.caption(
+            f"🔎 جودة الفاتورة {tsh_quality.VERDICT.get(q['verdict'], '')}: "
+            f"من {q['before']} إلى {q['after']} من 100 بعد التحسين التلقائي. "
+            f"المشاكل: {'، '.join(q['issues'])}. "
+            f"تم: {'، '.join(q['steps'])}."
+        )
+        if st.toggle("عرض النسخة المحسّنة التي قُرئت", key=f"enh_{fk}"):
+            thumb = q["img"].copy()
+            thumb.thumbnail((900, 1200))
+            st.image(thumb)
+    else:
+        st.caption(f"✅ جودة الفاتورة {q['before']} من 100: واضحة، قُرئت مباشرة بدون تحسين.")
 
 
 def page_preview(uploaded_file):
@@ -1341,6 +1414,7 @@ if uploaded_files:
     if todo:
         bar = st.progress(0, text="جاري قراءة الفواتير...")
         for i, u in enumerate(todo):
+            quality_page(u)
             ocr_text(u)
             page_preview(u)
             bar.progress((i + 1) / len(todo), text=f"جاري قراءة الفاتورة {i + 1} من {len(todo)}...")
@@ -1366,6 +1440,7 @@ if uploaded_files:
             prev = page_preview(file)
             if prev:
                 st.image(prev)
+            show_quality(file, fk)
 
         with st.spinner(f"🔍 جاري قراءة الفاتورة #{idx + 1}..."):
             ai = get_ai_data(file)

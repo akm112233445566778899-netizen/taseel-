@@ -6,3 +6,4 @@ pytesseract
 Pillow
 anthropic
 psycopg[binary]
+numpy
