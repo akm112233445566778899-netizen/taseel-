@@ -83,6 +83,77 @@ def _noise(a):
     return float(np.median(np.abs(v))) / (0.6745 * 6) if v.size else 0.0
 
 
+
+# ---------------------------------------------------------------- حدود الورقة
+
+def _order(pts):
+    pts = np.asarray(pts, dtype=np.float32).reshape(4, 2)
+    s, d = pts.sum(1), np.diff(pts, axis=1).ravel()
+    return np.array([pts[np.argmin(s)], pts[np.argmin(d)], pts[np.argmax(s)], pts[np.argmax(d)]], dtype=np.float32)
+
+
+def find_document(img):
+    """يكتشف الورقة داخل صورة الجوال (مكتب، يد، خلفية) ويقصها ويصحح المنظور.
+    يرجع الصورة المقصوصة أو None إذا الصورة أصلاً ورقة كاملة أو ما لقى ورقة واضحة."""
+    try:
+        import cv2
+    except Exception:
+        return None
+    rgb = np.asarray(img.convert("RGB"))
+    H, W = rgb.shape[:2]
+    f = 800.0 / max(H, W)
+    small = cv2.resize(rgb, (max(1, int(W * f)), max(1, int(H * f))), interpolation=cv2.INTER_AREA)
+    hsv = cv2.cvtColor(small, cv2.COLOR_RGB2HSV)
+    v = cv2.GaussianBlur(hsv[:, :, 2], (5, 5), 0)
+    t, _ = cv2.threshold(v, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    # الورق: فاتح وقليل التشبع (يستبعد اليد والخشب والخلفيات الملونة)
+    mask = ((v > t) & (hsv[:, :, 1] < 70)).astype(np.uint8)
+    # نقطع القناع عند الحواف: يفصل الورقة عن مكتب أبيض ملاصق لها
+    edges = cv2.dilate(cv2.Canny(v, 20, 60), np.ones((3, 3), np.uint8))
+    mask = (mask & (edges == 0)).astype(np.uint8)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+    if n < 2:
+        return None
+    i = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    comp = (lab == i).astype(np.uint8) * 255
+    cnts, _ = cv2.findContours(comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    c = max(cnts, key=cv2.contourArea)
+    hull = cv2.convexHull(c)
+    area = cv2.contourArea(hull) / float(small.shape[0] * small.shape[1])
+    if area < 0.15 or area > 0.95:
+        return None  # ما فيه ورقة واضحة، أو الصورة كلها ورقة (مسح ضوئي)
+    peri = cv2.arcLength(hull, True)
+    quad = None
+    for eps in (0.02, 0.03, 0.05, 0.07, 0.09):
+        ap = cv2.approxPolyDP(hull, eps * peri, True)
+        if len(ap) == 4:
+            quad = ap.reshape(4, 2)
+            break
+    if quad is None:
+        return None
+    # تحقق: زوايا الشكل قريبة من القائمة، وإلا لا نقص (أفضل من قص خاطئ)
+    oq = _order(quad)
+    for k in range(4):
+        p0, p1, p2 = oq[k - 1], oq[k], oq[(k + 1) % 4]
+        u, w2 = p0 - p1, p2 - p1
+        cosv = float(np.dot(u, w2) / (np.linalg.norm(u) * np.linalg.norm(w2) + 1e-9))
+        if not (-0.5 < cosv < 0.5):  # بين 60° و120°
+            return None
+    q = _order(quad) / f
+    tl, tr, br, bl = q
+    w = int(max(np.linalg.norm(tr - tl), np.linalg.norm(br - bl)))
+    h = int(max(np.linalg.norm(bl - tl), np.linalg.norm(br - tr)))
+    if w < 50 or h < 50:
+        return None
+    M = cv2.getPerspectiveTransform(q, np.array([[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]], dtype=np.float32))
+    out = cv2.warpPerspective(rgb, M, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+    # نقص هامش صغير يتخلص من بقايا الخلفية على الحواف
+    mx, my = int(w * 0.012), int(h * 0.012)
+    out = out[my:h - my, mx:w - mx]
+    return Image.fromarray(out)
+
+
 # ---------------------------------------------------------------- الميلان
 
 def _skew(img):
@@ -222,12 +293,18 @@ def _flatten(a):
 def _stretch(a, gamma):
     t, dark, light, ink = _otsu(a)
     lo = float(np.quantile(a[::2, ::2], min(0.01, ink * 0.2)))
-    hi = max(lo + 20, t + (light - t) * 0.55)
+    hi = max(lo + 20, light - (light - t) * 0.25)
     v = np.clip((a - lo) / (hi - lo), 0, 1)
     return 255 * v ** gamma
 
 
-def enhance(img, report, force=False):
+def _ink(img):
+    """نسبة بكسلات الحبر (أغمق من محيطها بوضوح) — لكشف ضياع النص بعد التحسين"""
+    d = _arr(_to_width(img, 1000))
+    return float(np.mean(d < _box(d, 12) - 25))
+
+
+def enhance(img, report, force=False, gentle=False, skip_skew=False):
     need = lambda k: force or k in report["issues"]
     m = report["metrics"]
     steps = []
@@ -239,7 +316,10 @@ def enhance(img, report, force=False):
     elif cur.width > 2600:
         cur = _to_width(cur, 2400)
 
-    if need("skew") and abs(m["skew"]) >= 0.3 and m["skew_conf"] >= 0.05:
+    # بعد تصحيح المنظور الأسطر مستقيمة أصلاً: لا ندوّر إلا لميلان واضح جداً وبثقة عالية
+    if skip_skew and (abs(m["skew"]) < 2.5 or m["skew_conf"] < 0.5):
+        pass
+    elif need("skew") and abs(m["skew"]) >= 0.3 and m["skew_conf"] >= 0.05:
         cur = cur.rotate(m["skew"], resample=Image.BICUBIC, expand=True, fillcolor=255)
         steps.append(f"تعديل الميلان {abs(m['skew']):.1f}°")
 
@@ -254,12 +334,12 @@ def enhance(img, report, force=False):
         a = _flatten(a)
         steps.append("إزالة الظلال")
 
-    if need("contrast") or need("paper") or need("shadow"):
+    if not gentle and (need("contrast") or need("paper") or need("shadow")):
         faded = m["contrast"] < 100
         a = _stretch(a, 1.6 if faded else 1.25)
         steps.append("توضيح الخط الباهت" if faded else "ضبط التباين")
 
-    if need("sharpness"):
+    if not gentle and need("sharpness"):
         b = _box(_box(a, 1), 1)
         a = np.clip(a + (1.6 if m["sharpness"] < 0.45 else 1.0) * (a - b), 0, 255)
         steps.append("زيادة الحدة")
@@ -267,18 +347,41 @@ def enhance(img, report, force=False):
     return _img(a), steps
 
 
+def process(img):
+    """المسار الكامل: قص الورقة ← فحص ← تحسين عند الحاجة. يرجع تقارير كاملة"""
+    before = assess(img)
+    steps = []
+    doc = find_document(img)
+    work = img
+    if doc is not None:
+        work = doc
+        steps.append("قص حدود الورقة وتصحيح المنظور")
+    rep = assess(work) if doc is not None else before
+    if doc is not None and "shadow" not in rep["issues"] and rep["metrics"]["shadow"] > 12:
+        # صور الجوال: الإضاءة نادراً ما تكون متساوية، وتوحيدها آمن على المستندات
+        rep = dict(rep, issues=rep["issues"] + ["shadow"])
+    if rep["issues"]:
+        out, more = enhance(work, rep, skip_skew=doc is not None)
+        # حماية: إذا ضاع جزء من النص بعد التحسين نعيده بخطوات ألطف
+        if _ink(out) < 0.6 * _ink(work):
+            out, more = enhance(work, rep, gentle=True, skip_skew=doc is not None)
+        steps += more
+    else:
+        out = work.convert("L")
+    after = assess(out) if steps else None
+    return {"out": out, "before": before, "after": after, "steps": steps, "cropped": doc is not None}
+
+
 def improve(img):
     """يفحص الصورة ويحسّنها عند الحاجة. لا يرمي أخطاء أبداً."""
     try:
-        before = assess(img)
-        if not before["issues"]:
-            return img.convert("L"), {"before": before["overall"], "after": None, "verdict": before["verdict"],
-                                      "issues": [], "steps": []}
-        out, steps = enhance(img, before)
-        after = assess(out)
-        issues = [c["issue"] for c in before["checks"] if not c["ok"]]
-        return out, {"before": before["overall"], "after": after["overall"], "verdict": before["verdict"],
-                     "verdict_after": after["verdict"], "issues": issues, "steps": steps}
+        r = process(img)
+        b, a = r["before"], r["after"]
+        issues = [c["issue"] for c in b["checks"] if not c["ok"]]
+        if r["cropped"]:
+            issues = ["خلفية حول الورقة"] + issues
+        return r["out"], {"before": b["overall"], "after": a["overall"] if a else None, "verdict": b["verdict"],
+                          "verdict_after": a["verdict"] if a else None, "issues": issues, "steps": r["steps"]}
     except Exception as e:  # أي مشكلة: نكمل بالصورة الأصلية
         try:
             return img.convert("L"), {"error": str(e), "steps": []}

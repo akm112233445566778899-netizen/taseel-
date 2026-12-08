@@ -7,3 +7,4 @@ Pillow
 anthropic
 psycopg[binary]
 numpy
+opencv-python-headless

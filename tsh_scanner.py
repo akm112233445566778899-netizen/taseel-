@@ -43,12 +43,8 @@ def _thumb(img, size=(900, 1200)):
 
 def _analyze(f, extract_fn, vat_rate):
     img = _load(f)
-    before = tsh_quality.assess(img)
-    if before["issues"]:
-        out, steps = tsh_quality.enhance(img, before)
-        after = tsh_quality.assess(out)
-    else:
-        out, steps, after = img.convert("L"), [], None
+    pr = tsh_quality.process(img)  # قص الورقة وتصحيح المنظور ثم التحسين عند الحاجة
+    out, before, after, steps = pr["out"], pr["before"], pr["after"], pr["steps"]
     text = _ocr(out)
     data = extract_fn(text, "", "") if text.strip() else {}
     # رقم الفاتورة كاملاً إذا فيه حروف أو شرطات (مثل INV-2026-0418)
@@ -103,7 +99,7 @@ def page(extract_fn, vat_rate=0.15):
         c2.metric("الجودة بعد التحسين", f"{a['overall']} / 100", f"+{a['overall'] - b['overall']}")
     else:
         c2.metric("التحسين", "غير مطلوب", "الفاتورة واضحة", delta_color="off")
-    c3.metric("المشاكل المكتشفة", len(b["issues"]))
+    c3.metric("المشاكل المكتشفة", len(b["issues"]) + (1 if r["steps"][:1] == ["قص حدود الورقة وتصحيح المنظور"] else 0))
 
     rows = []
     for i, c in enumerate(b["checks"]):
