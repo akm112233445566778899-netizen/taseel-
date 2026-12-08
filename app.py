@@ -1342,6 +1342,21 @@ if tsh_db.enabled():
 
     tsh_user, tsh_custody = tsh_ui.gate(dar_list)
 
+# ---- اختيار الأداة: تفريغ العهود أو ماسح الفواتير الذكي ----
+tool = st.radio(
+    "الأداة",
+    ["📑 تفريغ العهود", "🔎 ماسح الفواتير الذكي"],
+    horizontal=True,
+    key="tool_choice",
+    label_visibility="collapsed",
+)
+if tool.startswith("🔎"):
+    import tsh_scanner
+
+    tsh_scanner.page(generic_extract, VAT_RATE)
+    st.stop()
+st.divider()
+
 if tsh_custody:
     # الدار ونوع الطلب يجون من العهدة، ودفعة السجل المشترك = رقم العهدة
     dar_name = tsh_custody["dar"]
